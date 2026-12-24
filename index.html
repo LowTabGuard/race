@@ -9,25 +9,49 @@
     * { box-sizing: border-box; margin: 0; padding: 0; touch-action: none; }
     body { background: #111; color: #fff; font-family: system-ui, sans-serif; overflow: hidden; }
     canvas { display: block; margin: 0 auto; background: #222; }
-    .hud { position: fixed; top: 12px; left: 12px; font-size: 18px; font-weight: 700; }
+    .hud {
+      position: fixed; top: 12px; left: 12px; right: 12px;
+      display: flex; justify-content: space-between; gap: 12px;
+      font-size: 16px; font-weight: 700; pointer-events: none;
+    }
+    .nitro-wrap {
+      position: fixed; top: 44px; left: 12px; width: 140px; height: 10px;
+      background: rgba(255,255,255,0.18); border-radius: 999px; overflow: hidden;
+    }
+    .nitro-bar { height: 100%; width: 100%; background: #00bbf9; transform-origin: left; }
     .controls {
       position: fixed; bottom: 16px; left: 0; right: 0;
-      display: flex; justify-content: space-between; padding: 0 20px; pointer-events: none;
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 0 20px; pointer-events: none;
     }
     .btn {
-      width: 78px; height: 78px; border-radius: 16px;
+      width: 74px; height: 74px; border-radius: 18px;
       background: rgba(255,255,255,0.16); border: 1px solid rgba(255,255,255,0.3);
-      color: #fff; font-size: 28px; pointer-events: auto; user-select: none;
+      color: #fff; font-size: 26px; pointer-events: auto; user-select: none;
+    }
+    .btn-nitro { width: 92px; height: 58px; font-size: 14px; font-weight: 800; background: rgba(0,187,249,0.28); }
+    .restart-btn {
+      position: fixed; left: 50%; top: 58%; transform: translate(-50%, -50%);
+      padding: 14px 28px; border-radius: 14px; border: none;
+      background: #38b000; color: #fff; font-size: 18px; font-weight: 700;
+      display: none; cursor: pointer;
     }
   </style>
 </head>
 <body>
-  <div class="hud">Счёт: <span id="score">0</span></div>
+  <div class="hud">
+    <div>Счёт: <span id="score">0</span></div>
+    <div>Рекорд: <span id="best">0</span></div>
+  </div>
+  <div class="nitro-wrap"><div class="nitro-bar" id="nitroBar"></div></div>
   <canvas id="game"></canvas>
+
   <div class="controls">
     <button class="btn" id="leftBtn">◀</button>
+    <button class="btn btn-nitro" id="nitroBtn">NITRO</button>
     <button class="btn" id="rightBtn">▶</button>
   </div>
+  <button class="restart-btn" id="restartBtn">Играть снова</button>
 
   <script>
     const tg = window.Telegram?.WebApp;
@@ -36,23 +60,115 @@
     const canvas = document.getElementById("game");
     const ctx = canvas.getContext("2d");
     const scoreEl = document.getElementById("score");
+    const bestEl = document.getElementById("best");
+    const nitroBar = document.getElementById("nitroBar");
+    const restartBtn = document.getElementById("restartBtn");
+
+    const BEST_KEY = "tg_race_best_v1";
+    function readBest() {
+      try { return Number(localStorage.getItem(BEST_KEY) || 0); } catch { return 0; }
+    }
+    function writeBest(val) {
+      try { localStorage.setItem(BEST_KEY, String(val)); } catch {}
+    }
+
+    let bestScore = readBest();
+    bestEl.textContent = bestScore;
+
+    // Углы поворота в градусах (если машина едет задом/не в ту сторону — поменяй -90 на 90 или 180)
+    const SPRITE_ROTATIONS = {
+      player: 90,
+      sportsCar: -90,
+      trashmaster: 90,
+      coins: 0,
+    }
+
+    function loadSprite(src, angleDeg = 0) {
+      const img = new Image();
+      img.ready = false;
+      img.angleDeg = angleDeg;
+      img.onload = () => { img.ready = true; };
+      img.onerror = () => { img.ready = false; };
+      img.src = src;
+      return img;
+    }
+
+    const sprites = {
+      player: loadSprite("assets/player.png", SPRITE_ROTATIONS.player),
+      sportsCar: loadSprite("assets/sports-car.png", SPRITE_ROTATIONS.sportsCar),
+      trashmaster: loadSprite("assets/trashmaster.png", SPRITE_ROTATIONS.trashmaster),
+      coins: loadSprite("assets/coins.png", SPRITE_ROTATIONS.coins),
+    };
+    const enemySprites = [sprites.sportsCar, sprites.trashmaster];
+
+    function drawSpriteFitted(img, x, y, boxW, boxH, fallbackColor, alignY = "center") {
+      if (!img?.ready || img.naturalWidth <= 0 || img.naturalHeight <= 0) {
+        ctx.fillStyle = fallbackColor;
+        ctx.fillRect(x, y, boxW, boxH);
+        return;
+      }
+
+      const angle = ((img.angleDeg || 0) * Math.PI) / 180;
+      const swapped = Math.abs(Math.sin(angle)) > 0.5;
+      const srcW = swapped ? img.naturalHeight : img.naturalWidth;
+      const srcH = swapped ? img.naturalWidth : img.naturalHeight;
+
+      const ratio = srcW / srcH;
+      let drawW = boxW;
+      let drawH = boxW / ratio;
+
+      if (drawH > boxH) {
+        drawH = boxH;
+        drawW = boxH * ratio;
+      }
+
+      const drawX = x + (boxW - drawW) / 2;
+      let drawY = y + (boxH - drawH) / 2;
+      if (alignY === "bottom") drawY = y + boxH - drawH;
+
+      ctx.save();
+      ctx.translate(drawX + drawW / 2, drawY + drawH / 2);
+      ctx.rotate(angle);
+      const targetW = swapped ? drawH : drawW;
+      const targetH = swapped ? drawW : drawH;
+      ctx.drawImage(img, -targetW / 2, -targetH / 2, targetW, targetH);
+      ctx.restore();
+    }
 
     function resize() {
-      const w = Math.min(window.innerWidth, 480);
-      const h = window.innerHeight;
-      canvas.width = w;
-      canvas.height = h;
+      canvas.width = Math.min(window.innerWidth, 480);
+      canvas.height = window.innerHeight;
     }
     resize();
     window.addEventListener("resize", resize);
 
     const lanes = 3;
-    let lane = 1;
-    let speed = 5;
-    let score = 0;
-    let gameOver = false;
-    const obstacles = [];
-    let spawnTimer = 0;
+    let lane, currentX, speed, score, nitro, nitroActive, gameOver, obstacles, coins, spawnTimer, coinTimer, dashOffset, lastTime, sentResult;
+
+    function laneX(l) {
+      const roadW = canvas.width * 0.84;
+      const roadLeft = (canvas.width - roadW) / 2;
+      return roadLeft + (roadW / lanes) * (l + 0.5);
+    }
+
+    function resetGame() {
+      lane = 1;
+      currentX = laneX(lane);
+      speed = 280;
+      score = 0;
+      nitro = 100;
+      nitroActive = false;
+      gameOver = false;
+      sentResult = false;
+      obstacles = [];
+      coins = [];
+      spawnTimer = 0;
+      coinTimer = 0;
+      dashOffset = 0;
+      lastTime = performance.now();
+      restartBtn.style.display = "none";
+      scoreEl.textContent = "0";
+    }
 
     function moveLeft() { if (!gameOver && lane > 0) lane--; }
     function moveRight() { if (!gameOver && lane < lanes - 1) lane++; }
@@ -60,31 +176,92 @@
     window.addEventListener("keydown", (e) => {
       if (e.key === "ArrowLeft" || e.key === "a" || e.key === "A") moveLeft();
       if (e.key === "ArrowRight" || e.key === "d" || e.key === "D") moveRight();
+      if (e.code === "Space") nitroActive = true;
+    });
+    window.addEventListener("keyup", (e) => {
+      if (e.code === "Space") nitroActive = false;
     });
 
-    document.getElementById("leftBtn").addEventListener("pointerdown", moveLeft);
-    document.getElementById("rightBtn").addEventListener("pointerdown", moveRight);
+    document.getElementById("leftBtn").addEventListener("pointerdown", (e) => { e.stopPropagation(); moveLeft(); });
+    document.getElementById("rightBtn").addEventListener("pointerdown", (e) => { e.stopPropagation(); moveRight(); });
 
-    function laneX(l) {
+    const nitroBtn = document.getElementById("nitroBtn");
+    nitroBtn.addEventListener("pointerdown", (e) => { e.stopPropagation(); nitroActive = true; });
+    nitroBtn.addEventListener("pointerup", () => { nitroActive = false; });
+    nitroBtn.addEventListener("pointercancel", () => { nitroActive = false; });
+    nitroBtn.addEventListener("pointerleave", () => { nitroActive = false; });
+
+    let touchStartX = null;
+    canvas.addEventListener("pointerdown", (e) => { touchStartX = e.clientX; });
+    canvas.addEventListener("pointerup", (e) => {
+      if (touchStartX === null) return;
+      const dx = e.clientX - touchStartX;
+      if (Math.abs(dx) > 32) dx < 0 ? moveLeft() : moveRight();
+      touchStartX = null;
+    });
+
+    restartBtn.addEventListener("click", resetGame);
+
+    function loop(now) {
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+
       const roadW = canvas.width * 0.84;
       const roadLeft = (canvas.width - roadW) / 2;
       const laneW = roadW / lanes;
-      return roadLeft + l * laneW + laneW / 2;
-    }
+      const carW = laneW * 0.56;
+      const carH = carW * 1.6;
+      const playerY = canvas.height - carH - 110;
 
-    function loop() {
-      const roadW = canvas.width * 0.84;
-      const roadLeft = (canvas.width - roadW) / 2;
+      if (!gameOver) {
+        if (nitroActive && nitro > 2) {
+          nitro = Math.max(0, nitro - 38 * dt);
+        } else {
+          nitroActive = false;
+          nitro = Math.min(100, nitro + 14 * dt);
+        }
+
+        const baseSpeed = Math.min(720, 280 + score * 1.2);
+        speed = nitroActive ? baseSpeed * 1.55 : baseSpeed;
+        dashOffset = (dashOffset + speed * dt) % 48;
+
+        score += (speed * 0.04) * dt;
+        scoreEl.textContent = Math.floor(score);
+
+        spawnTimer += dt;
+        const spawnInterval = Math.max(0.42, 1.05 - score * 0.0025);
+        if (spawnTimer >= spawnInterval) {
+          spawnTimer = 0;
+          obstacles.push({
+            lane: Math.floor(Math.random() * lanes),
+            y: -carH - 20,
+            sprite: enemySprites[Math.floor(Math.random() * enemySprites.length)],
+          });
+        }
+
+        coinTimer += dt;
+        if (coinTimer >= 1.35) {
+          coinTimer = 0;
+          coins.push({ lane: Math.floor(Math.random() * lanes), y: -40, taken: false });
+        }
+
+        const targetX = laneX(lane);
+        currentX += (targetX - currentX) * Math.min(1, dt * 16);
+      }
+
+      nitroBar.style.width = `${nitro}%`;
 
       ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.imageSmoothingEnabled = false;
+
       ctx.fillStyle = "#2b2f36";
       ctx.fillRect(roadLeft, 0, roadW, canvas.height);
 
-      // Разметка полос
-      ctx.strokeStyle = "rgba(255,255,255,0.25)";
+      ctx.strokeStyle = "rgba(255,255,255,0.28)";
       ctx.setLineDash([24, 24]);
+      ctx.lineDashOffset = -dashOffset;
       for (let i = 1; i < lanes; i++) {
-        const x = roadLeft + (roadW / lanes) * i;
+        const x = roadLeft + laneW * i;
         ctx.beginPath();
         ctx.moveTo(x, 0);
         ctx.lineTo(x, canvas.height);
@@ -92,65 +269,86 @@
       }
       ctx.setLineDash([]);
 
-      if (!gameOver) {
-        spawnTimer++;
-        if (spawnTimer > Math.max(28, 65 - Math.floor(score / 15))) {
-          spawnTimer = 0;
-          obstacles.push({ lane: Math.floor(Math.random() * lanes), y: -60 });
+      const playerX = currentX - carW / 2;
+
+      const coinSize = laneW * 0.42;
+      for (let i = coins.length - 1; i >= 0; i--) {
+        const c = coins[i];
+        if (!gameOver) c.y += speed * dt;
+        const cx = laneX(c.lane);
+
+        if (sprites.coins.ready && sprites.coins.naturalWidth > 0) {
+          drawSpriteFitted(sprites.coins, cx - coinSize / 2, c.y - coinSize / 2, coinSize, coinSize, "#ffd166");
+        } else {
+          ctx.fillStyle = "#ffd166";
+          ctx.beginPath();
+          ctx.arc(cx, c.y, coinSize * 0.45, 0, Math.PI * 2);
+          ctx.fill();
         }
 
-        speed = 5 + Math.min(10, score * 0.02);
-        score += 0.15;
-        scoreEl.textContent = Math.floor(score);
-      }
+        const hitCoin =
+          !c.taken &&
+          Math.abs(cx - currentX) < carW * 0.55 &&
+          Math.abs(c.y - (playerY + carH / 2)) < carH * 0.55;
 
-      // Препятствия
-      const carW = roadW / lanes * 0.55;
-      const carH = carW * 1.6;
-      const playerY = canvas.height - carH - 110;
-      const playerX = laneX(lane) - carW / 2;
+        if (hitCoin) {
+          c.taken = true;
+          score += 15;
+          nitro = Math.min(100, nitro + 18);
+          coins.splice(i, 1);
+          continue;
+        }
+        if (c.y > canvas.height + 60) coins.splice(i, 1);
+      }
 
       for (let i = obstacles.length - 1; i >= 0; i--) {
         const ob = obstacles[i];
-        if (!gameOver) ob.y += speed;
+        if (!gameOver) ob.y += speed * dt;
         const ox = laneX(ob.lane) - carW / 2;
 
-        ctx.fillStyle = "#e63946";
-        ctx.fillRect(ox, ob.y, carW, carH);
+        drawSpriteFitted(ob.sprite, ox, ob.y, carW, carH, "#e63946", "bottom");
 
         const hit =
-          playerX < ox + carW &&
-          playerX + carW > ox &&
-          playerY < ob.y + carH &&
-          playerY + carH > ob.y;
+          playerX < ox + carW - 4 &&
+          playerX + carW - 4 > ox &&
+          playerY < ob.y + carH - 4 &&
+          playerY + carH - 4 > ob.y;
 
         if (hit && !gameOver) {
           gameOver = true;
-          if (tg) {
-            tg.sendData(JSON.stringify({ score: Math.floor(score) }));
+          const finalScore = Math.floor(score);
+          if (finalScore > bestScore) {
+            bestScore = finalScore;
+            writeBest(bestScore);
+            bestEl.textContent = bestScore;
+          }
+          restartBtn.style.display = "block";
+          if (tg && !sentResult) {
+            sentResult = true;
+            tg.sendData(JSON.stringify({ score: finalScore, best: bestScore }));
           }
         }
         if (ob.y > canvas.height + 100) obstacles.splice(i, 1);
       }
 
-      // Машина игрока
-      ctx.fillStyle = "#38b000";
-      ctx.fillRect(playerX, playerY, carW, carH);
+      drawSpriteFitted(sprites.player, playerX, playerY, carW, carH, nitroActive ? "#00f5d4" : "#38b000", "bottom");
 
       if (gameOver) {
-        ctx.fillStyle = "rgba(0,0,0,0.65)";
+        ctx.fillStyle = "rgba(0,0,0,0.68)";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.fillStyle = "#fff";
         ctx.font = "bold 28px system-ui";
         ctx.textAlign = "center";
-        ctx.fillText("Финиш / Авария", canvas.width / 2, canvas.height / 2 - 16);
+        ctx.fillText("Авария", canvas.width / 2, canvas.height / 2 - 44);
         ctx.font = "18px system-ui";
-        ctx.fillText(`Итог: ${Math.floor(score)}`, canvas.width / 2, canvas.height / 2 + 20);
+        ctx.fillText(`Счёт: ${Math.floor(score)} · Рекорд: ${bestScore}`, canvas.width / 2, canvas.height / 2 - 10);
       }
 
       requestAnimationFrame(loop);
     }
-    loop();
+
+    resetGame();
+    requestAnimationFrame(loop);
   </script>
 </body>
 </html>
