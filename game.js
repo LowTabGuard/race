@@ -2,7 +2,7 @@ const tg = window.Telegram?.WebApp;
 if (tg) { tg.ready(); tg.expand(); }
 
 const canvas = document.getElementById("game");
-const ctx = canvas.getContext("2d");
+const ctx = canvas.getContext("2d", { alpha: false });
 const scoreEl = document.getElementById("score");
 const bestEl = document.getElementById("best");
 const nitroBar = document.getElementById("nitroBar");
@@ -19,7 +19,6 @@ function writeBest(val) {
 let bestScore = readBest();
 bestEl.textContent = bestScore;
 
-// Настройка поворота спрайтов
 const SPRITE_ROTATIONS = {
   player: 90,
   sportsCar: -90,
@@ -64,13 +63,66 @@ const sprites = {
 };
 const enemySprites = [sprites.sportsCar, sprites.trashmaster];
 
-let asphaltPattern = null;
-let grassPattern = null;
+// Кеш тайлов для снижения нагрузки на мобильный WebView
+const tileCache = {
+  grass: null,
+  asphalt: null,
+};
+
+function buildTileCache(img, targetSize, fallbackColor) {
+  if (!img?.ready || img.naturalWidth <= 0 || img.naturalHeight <= 0) return null;
+  const off = document.createElement("canvas");
+  off.width = targetSize;
+  off.height = targetSize;
+  const octx = off.getContext("2d");
+  octx.imageSmoothingEnabled = false;
+  octx.fillStyle = fallbackColor;
+  octx.fillRect(0, 0, targetSize, targetSize);
+
+  const stepW = img.naturalWidth;
+  const stepH = img.naturalHeight;
+  for (let y = 0; y < targetSize; y += stepH) {
+    for (let x = 0; x < targetSize; x += stepW) {
+      octx.drawImage(img, x, y);
+    }
+  }
+  return off;
+}
+
+function drawTiledVertical(cacheOrImg, x, y, w, h, offsetY, fallbackColor) {
+  const src = cacheOrImg || null;
+  if (!src || (src instanceof HTMLImageElement && (!src.ready || src.naturalWidth <= 0))) {
+    ctx.fillStyle = fallbackColor;
+    ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+    return;
+  }
+
+  const tileW = src.width || src.naturalWidth;
+  const tileH = src.height || src.naturalHeight;
+  const shift = ((offsetY % tileH) + tileH) % tileH;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+  ctx.clip();
+
+  for (let ty = Math.floor(y + shift - tileH); ty < y + h + tileH; ty += tileH) {
+    for (let tx = Math.floor(x); tx < x + w + tileW; tx += tileW) {
+      ctx.drawImage(src, tx, ty, tileW, tileH);
+    }
+  }
+  ctx.restore();
+}
 
 function drawSpriteFitted(img, x, y, boxW, boxH, fallbackColor, alignY = "center", extraAngleDeg = 0) {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  const rw = Math.round(boxW);
+  const rh = Math.round(boxH);
+
   if (!img?.ready || img.naturalWidth <= 0 || img.naturalHeight <= 0) {
     ctx.fillStyle = fallbackColor;
-    ctx.fillRect(x, y, boxW, boxH);
+    ctx.fillRect(rx, ry, rw, rh);
     return;
   }
 
@@ -93,8 +145,13 @@ function drawSpriteFitted(img, x, y, boxW, boxH, fallbackColor, alignY = "center
   let drawY = y + (boxH - drawH) / 2;
   if (alignY === "bottom") drawY = y + boxH - drawH;
 
+  if (Math.abs(totalDeg) < 0.01) {
+    ctx.drawImage(img, Math.round(drawX), Math.round(drawY), Math.round(drawW), Math.round(drawH));
+    return;
+  }
+
   ctx.save();
-  ctx.translate(drawX + drawW / 2, drawY + drawH / 2);
+  ctx.translate(Math.round(drawX + drawW / 2), Math.round(drawY + drawH / 2));
   ctx.rotate(angle);
   const targetW = swapped ? drawH : drawW;
   const targetH = swapped ? drawW : drawH;
@@ -107,15 +164,27 @@ const lanes = 3;
 let lane, currentX, prevX, speed, score, nitro, nitroActive, gameOver, obstacles, coins, propsList, spawnTimer, coinTimer, propTimer, dashOffset, elapsedTime, lastTime, sentResult, dtRef;
 
 function resize() {
-  canvas.width = Math.min(window.innerWidth, 480);
-  canvas.height = window.innerHeight;
+  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+  const cssW = Math.min(window.innerWidth, 480);
+  const cssH = window.innerHeight;
+  canvas.style.width = `${cssW}px`;
+  canvas.style.height = `${cssH}px`;
+  canvas.width = Math.round(cssW * dpr);
+  canvas.height = Math.round(cssH * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 resize();
 window.addEventListener("resize", resize);
 
+function getViewSize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+  return { w: canvas.width / dpr, h: canvas.height / dpr };
+}
+
 function laneX(l) {
-  const roadW = canvas.width * ROAD_WIDTH_RATIO;
-  const roadLeft = (canvas.width - roadW) / 2;
+  const { w } = getViewSize();
+  const roadW = w * ROAD_WIDTH_RATIO;
+  const roadLeft = (w - roadW) / 2;
   return roadLeft + (roadW / lanes) * (l + 0.5);
 }
 
@@ -123,12 +192,12 @@ function getReadyProps() {
   return sprites.props.filter((p) => p.ready && p.naturalWidth > 0);
 }
 
-function spawnPropRow(roadLeft, roadW) {
+function spawnPropRow(roadLeft, roadW, viewW) {
   const ready = getReadyProps();
   if (ready.length === 0) return;
 
   const leftMargin = roadLeft;
-  const rightMargin = canvas.width - (roadLeft + roadW);
+  const rightMargin = viewW - (roadLeft + roadW);
   const sides = [];
   if (leftMargin > 24) sides.push("left");
   if (rightMargin > 24) sides.push("right");
@@ -138,7 +207,6 @@ function spawnPropRow(roadLeft, roadW) {
     if (Math.random() < 0.22) continue;
     const sprite = ready[Math.floor(Math.random() * ready.length)];
     const marginW = side === "left" ? leftMargin : rightMargin;
-
     const size = Math.max(58, Math.min(marginW * 1.15, 96));
     const fenceGap = 10;
 
@@ -146,17 +214,11 @@ function spawnPropRow(roadLeft, roadW) {
       ? leftMargin - fenceGap - size
       : roadLeft + roadW + fenceGap;
 
-    propsList.push({
-      side,
-      x,
-      y: -size - 24,
-      size,
-      sprite,
-    });
+    propsList.push({ side, x, y: -size - 24, size, sprite });
   }
 }
 
-function drawFenceColumn(edgeX, segH, segW, offsetDash, mirrorX = false) {
+function drawFenceColumn(edgeX, segH, segW, offsetDash, viewH, mirrorX = false) {
   const fence = sprites.fence;
   const hasAtlas = fence?.ready && fence.naturalWidth > 16 && fence.naturalHeight > 16;
 
@@ -165,99 +227,62 @@ function drawFenceColumn(edgeX, segH, segW, offsetDash, mirrorX = false) {
   const sw = hasAtlas ? Math.max(8, Math.floor(fence.naturalWidth * 0.28)) : 0;
   const sh = hasAtlas ? fence.naturalHeight : 0;
 
-  const offset = offsetDash % segH;
-  for (let y = -segH + offset; y < canvas.height + segH; y += segH) {
-    ctx.save();
-    if (mirrorX) {
-      ctx.translate(edgeX + segW / 2, y + segH / 2);
-      ctx.scale(-1, 1);
-      if (hasAtlas) {
-        ctx.drawImage(fence, sx, sy, sw, sh, -segW / 2, -segH / 2, segW, segH);
-      } else {
-        ctx.fillStyle = "#6b442a";
-        ctx.fillRect(-segW / 2, -segH / 2, segW, segH);
-      }
-    } else if (hasAtlas) {
-      ctx.drawImage(fence, sx, sy, sw, sh, edgeX, y, segW, segH);
-    } else {
+  const shift = ((offsetDash % segH) + segH) % segH;
+  for (let y = Math.floor(shift - segH); y < viewH + segH; y += segH) {
+    if (!hasAtlas) {
       ctx.fillStyle = "#6b442a";
-      ctx.fillRect(edgeX, y, segW, segH);
+      ctx.fillRect(Math.round(edgeX), y, Math.round(segW), Math.round(segH));
+      continue;
     }
-    ctx.restore();
+    if (mirrorX) {
+      ctx.save();
+      ctx.translate(Math.round(edgeX + segW / 2), Math.round(y + segH / 2));
+      ctx.scale(-1, 1);
+      ctx.drawImage(fence, sx, sy, sw, sh, -segW / 2, -segH / 2, segW, segH);
+      ctx.restore();
+    } else {
+      ctx.drawImage(fence, sx, sy, sw, sh, Math.round(edgeX), y, Math.round(segW), Math.round(segH));
+    }
   }
 }
 
-function drawEnvironment(roadLeft, roadW, laneW, offsetDash) {
-  if (sprites.grass.ready && sprites.grass.naturalWidth > 0) {
-    if (!grassPattern) {
-      grassPattern = ctx.createPattern(sprites.grass, "repeat");
-    }
-    if (grassPattern) {
-      const tileH = sprites.grass.naturalHeight || 64;
-      const offsetY = offsetDash % tileH;
-      ctx.save();
-      ctx.translate(0, offsetY);
-      ctx.fillStyle = grassPattern;
-      ctx.fillRect(0, -tileH, canvas.width, canvas.height + tileH * 2);
-      ctx.restore();
-    } else {
-      ctx.fillStyle = "#263b26";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-    }
-  } else {
-    ctx.fillStyle = "#263b26";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+function drawEnvironment(roadLeft, roadW, laneW, offsetDash, viewW, viewH) {
+  if (!tileCache.grass && sprites.grass.ready) {
+    tileCache.grass = buildTileCache(sprites.grass, 256, "#263b26");
   }
+  if (!tileCache.asphalt && sprites.asphalt.ready) {
+    tileCache.asphalt = buildTileCache(sprites.asphalt, 256, "#2b2f36");
+  }
+
+  drawTiledVertical(tileCache.grass || sprites.grass, 0, 0, viewW, viewH, offsetDash, "#263b26");
 
   for (let i = propsList.length - 1; i >= 0; i--) {
     const p = propsList[i];
     if (!gameOver) p.y += speed * dtRef;
     drawSpriteFitted(p.sprite, p.x, p.y, p.size, p.size, "#386641", "bottom");
-    if (p.y > canvas.height + 120) propsList.splice(i, 1);
+    if (p.y > viewH + 120) propsList.splice(i, 1);
   }
 
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(roadLeft, 0, roadW, canvas.height);
-  ctx.clip();
+  drawTiledVertical(tileCache.asphalt || sprites.asphalt, roadLeft, 0, roadW, viewH, offsetDash, "#2b2f36");
 
-  if (sprites.asphalt.ready && sprites.asphalt.naturalWidth > 0) {
-    if (!asphaltPattern) {
-      asphaltPattern = ctx.createPattern(sprites.asphalt, "repeat");
-    }
-    if (asphaltPattern) {
-      const tileH = sprites.asphalt.naturalHeight || 128;
-      const offsetY = offsetDash % tileH;
-      ctx.save();
-      ctx.translate(roadLeft, offsetY);
-      ctx.fillStyle = asphaltPattern;
-      ctx.fillRect(-roadLeft, -tileH, canvas.width + roadLeft, canvas.height + tileH * 2);
-      ctx.restore();
-    }
-  } else {
-    ctx.fillStyle = "#2b2f36";
-    ctx.fillRect(roadLeft, 0, roadW, canvas.height);
-  }
-
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.55)";
-  ctx.lineWidth = 3;
-  ctx.setLineDash([28, 28]);
-  ctx.lineDashOffset = -offsetDash;
+  // Разметка полос без setLineDash на каждом кадре
+  const dashH = 28;
+  const gapH = 28;
+  const period = dashH + gapH;
+  const shift = ((offsetDash % period) + period) % period;
+  ctx.fillStyle = "rgba(255, 255, 255, 0.55)";
   for (let i = 1; i < lanes; i++) {
-    const x = roadLeft + laneW * i;
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, canvas.height);
-    ctx.stroke();
+    const x = Math.round(roadLeft + laneW * i - 1.5);
+    for (let y = Math.floor(shift - period); y < viewH + period; y += period) {
+      ctx.fillRect(x, y, 3, dashH);
+    }
   }
-  ctx.setLineDash([]);
-  ctx.restore();
 
   const fenceW = Math.max(14, Math.min(22, roadLeft * 0.36));
   const fenceH = Math.max(36, fenceW * 2.1);
   if (roadLeft >= 8) {
-    drawFenceColumn(roadLeft - fenceW * 0.65, fenceH, fenceW, offsetDash, false);
-    drawFenceColumn(roadLeft + roadW - fenceW * 0.35, fenceH, fenceW, offsetDash, true);
+    drawFenceColumn(roadLeft - fenceW * 0.65, fenceH, fenceW, offsetDash, viewH, false);
+    drawFenceColumn(roadLeft + roadW - fenceW * 0.35, fenceH, fenceW, offsetDash, viewH, true);
   }
 }
 
@@ -325,17 +350,19 @@ function getObstacleCenterX(ob, laneW) {
 }
 
 function loop(now) {
-  const dt = Math.min(0.05, (now - lastTime) / 1000);
+  const rawDt = (now - lastTime) / 1000;
+  const dt = Math.min(0.033, Math.max(0, rawDt));
   dtRef = dt;
   lastTime = now;
 
-  const roadW = canvas.width * ROAD_WIDTH_RATIO;
-  const roadLeft = (canvas.width - roadW) / 2;
+  const { w: viewW, h: viewH } = getViewSize();
+  const roadW = viewW * ROAD_WIDTH_RATIO;
+  const roadLeft = (viewW - roadW) / 2;
   const laneW = roadW / lanes;
   const carW = laneW * 0.56;
   const carH = carW * 1.6;
   const coinSize = laneW * 0.42;
-  const playerY = canvas.height - carH - 110;
+  const playerY = viewH - carH - 110;
 
   if (!gameOver) {
     elapsedTime += dt;
@@ -357,7 +384,7 @@ function loop(now) {
     propTimer += dt;
     if (propTimer >= 0.55) {
       propTimer = 0;
-      spawnPropRow(roadLeft, roadW);
+      spawnPropRow(roadLeft, roadW, viewW);
     }
 
     spawnTimer += dt;
@@ -377,7 +404,6 @@ function loop(now) {
           lane: candidateLane,
           y: -carH - 24,
           sprite,
-          // Держим скорость близко к потоку, чтобы никто не «ехал назад»
           relSpeedFactor: isSports ? 1.06 : 1.0,
           phase: Math.random() * Math.PI * 2,
           swayFreq: 0.9 + Math.random() * 0.5,
@@ -409,10 +435,8 @@ function loop(now) {
 
   nitroBar.style.width = `${nitro}%`;
 
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.imageSmoothingEnabled = false;
-
-  drawEnvironment(roadLeft, roadW, laneW, dashOffset);
+  drawEnvironment(roadLeft, roadW, laneW, dashOffset, viewW, viewH);
 
   const steerVel = (currentX - prevX) / Math.max(dt, 0.001);
   const playerTiltDeg = Math.max(-3.5, Math.min(3.5, steerVel * 0.008));
@@ -469,7 +493,7 @@ function loop(now) {
       coins.splice(i, 1);
       continue;
     }
-    if (c.y > canvas.height + 60) coins.splice(i, 1);
+    if (c.y > viewH + 60) coins.splice(i, 1);
   }
 
   for (let i = obstacles.length - 1; i >= 0; i--) {
@@ -509,7 +533,7 @@ function loop(now) {
         tg.sendData(JSON.stringify({ score: finalScore, best: bestScore }));
       }
     }
-    if (ob.y > canvas.height + 120) obstacles.splice(i, 1);
+    if (ob.y > viewH + 120) obstacles.splice(i, 1);
   }
 
   drawSpriteFitted(
@@ -525,13 +549,13 @@ function loop(now) {
 
   if (gameOver) {
     ctx.fillStyle = "rgba(0,0,0,0.68)";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillRect(0, 0, viewW, viewH);
     ctx.fillStyle = "#fff";
     ctx.font = "bold 28px system-ui";
     ctx.textAlign = "center";
-    ctx.fillText("Авария", canvas.width / 2, canvas.height / 2 - 44);
+    ctx.fillText("Авария", viewW / 2, viewH / 2 - 44);
     ctx.font = "18px system-ui";
-    ctx.fillText(`Счёт: ${Math.floor(score)} · Рекорд: ${bestScore}`, canvas.width / 2, canvas.height / 2 - 10);
+    ctx.fillText(`Счёт: ${Math.floor(score)} · Рекорд: ${bestScore}`, viewW / 2, viewH / 2 - 10);
   }
 
   requestAnimationFrame(loop);
