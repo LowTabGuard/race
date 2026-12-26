@@ -100,7 +100,14 @@ function drawSpriteFitted(img, x, y, boxW, boxH, fallbackColor, alignY = "center
 }
 
 const lanes = 3;
-let lane, currentX, speed, score, nitro, nitroActive, gameOver, obstacles, coins, propsList, spawnTimer, coinTimer, propTimer, dashOffset, lastTime, sentResult;
+let lane, currentX, speed, score, nitro, nitroActive, gameOver, obstacles, coins, propsList, spawnTimer, coinTimer, propTimer, dashOffset, lastTime, sentResult, dtRef;
+
+function resize() {
+  canvas.width = Math.min(window.innerWidth, 480);
+  canvas.height = window.innerHeight;
+}
+resize();
+window.addEventListener("resize", resize);
 
 function laneX(l) {
   const roadW = canvas.width * 0.78;
@@ -143,17 +150,16 @@ function spawnPropRow(roadLeft, roadW) {
   }
 }
 
-function drawFenceColumn(edgeX, segH, segW, dashOffset, mirrorX = false) {
+function drawFenceColumn(edgeX, segH, segW, offsetDash, mirrorX = false) {
   const fence = sprites.fence;
   const hasAtlas = fence?.ready && fence.naturalWidth > 16 && fence.naturalHeight > 16;
 
-  // Правый вертикальный сегмент из атласа fence_00.png
   const sx = hasAtlas ? Math.floor(fence.naturalWidth * 0.72) : 0;
   const sy = 0;
   const sw = hasAtlas ? Math.max(8, Math.floor(fence.naturalWidth * 0.28)) : 0;
   const sh = hasAtlas ? fence.naturalHeight : 0;
 
-  const offset = dashOffset % segH;
+  const offset = offsetDash % segH;
   for (let y = -segH + offset; y < canvas.height + segH; y += segH) {
     ctx.save();
     if (mirrorX) {
@@ -175,12 +181,10 @@ function drawFenceColumn(edgeX, segH, segW, dashOffset, mirrorX = false) {
   }
 }
 
-function drawEnvironment(roadLeft, roadW, laneW, dashOffset) {
-  // Базовый фон обочин
+function drawEnvironment(roadLeft, roadW, laneW, offsetDash) {
   ctx.fillStyle = "#263b26";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  // Деревья и кусты на обочинах
   for (let i = propsList.length - 1; i >= 0; i--) {
     const p = propsList[i];
     if (!gameOver) p.y += speed * dtRef;
@@ -188,7 +192,6 @@ function drawEnvironment(roadLeft, roadW, laneW, dashOffset) {
     if (p.y > canvas.height + 90) propsList.splice(i, 1);
   }
 
-  // Полотно дороги
   ctx.save();
   ctx.beginPath();
   ctx.rect(roadLeft, 0, roadW, canvas.height);
@@ -200,7 +203,7 @@ function drawEnvironment(roadLeft, roadW, laneW, dashOffset) {
     }
     if (asphaltPattern) {
       const tileH = sprites.asphalt.naturalHeight || 128;
-      const offsetY = dashOffset % tileH;
+      const offsetY = offsetDash % tileH;
       ctx.save();
       ctx.translate(roadLeft, offsetY);
       ctx.fillStyle = asphaltPattern;
@@ -212,11 +215,10 @@ function drawEnvironment(roadLeft, roadW, laneW, dashOffset) {
     ctx.fillRect(roadLeft, 0, roadW, canvas.height);
   }
 
-  // Разметка полос
   ctx.strokeStyle = "rgba(255, 255, 255, 0.55)";
   ctx.lineWidth = 3;
   ctx.setLineDash([28, 28]);
-  ctx.lineDashOffset = -dashOffset;
+  ctx.lineDashOffset = -offsetDash;
   for (let i = 1; i < lanes; i++) {
     const x = roadLeft + laneW * i;
     ctx.beginPath();
@@ -227,23 +229,13 @@ function drawEnvironment(roadLeft, roadW, laneW, dashOffset) {
   ctx.setLineDash([]);
   ctx.restore();
 
-  // Заборы по обоим краям дороги
   const fenceW = Math.max(14, Math.min(26, roadLeft * 0.45));
   const fenceH = Math.max(36, fenceW * 2.1);
   if (roadLeft >= 8) {
-    drawFenceColumn(roadLeft - fenceW * 0.65, fenceH, fenceW, dashOffset, false);
-    drawFenceColumn(roadLeft + roadW - fenceW * 0.35, fenceH, fenceW, dashOffset, true);
+    drawFenceColumn(roadLeft - fenceW * 0.65, fenceH, fenceW, offsetDash, false);
+    drawFenceColumn(roadLeft + roadW - fenceW * 0.35, fenceH, fenceW, offsetDash, true);
   }
 }
-
-function resize() {
-  canvas.width = Math.min(window.innerWidth, 480);
-  canvas.height = window.innerHeight;
-}
-resize();
-window.addEventListener("resize", resize);
-
-let lane, currentX, speed, score, nitro, nitroActive, gameOver, obstacles, coins, spawnTimer, coinTimer, propTimer, dashOffset, lastTime, sentResult, dtRef;
 
 function resetGame() {
   lane = 1;
