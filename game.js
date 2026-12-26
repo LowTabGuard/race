@@ -35,12 +35,12 @@ function loadSprite(src, angleDeg = 0, fallbackSrc = null) {
   img.onerror = () => {
     if (fallbackSrc && img.dataset.fallbackTried !== "1") {
       img.dataset.fallbackTried = "1";
-      img.src = fallbackSrc;
+      img.src = encodeURI(fallbackSrc);
       return;
     }
     img.ready = false;
   };
-  img.src = src;
+  img.src = encodeURI(src);
   return img;
 }
 
@@ -50,6 +50,16 @@ const sprites = {
   trashmaster: loadSprite("assets/trashmaster.png", SPRITE_ROTATIONS.trashmaster),
   coins: loadSprite("assets/coins.png", SPRITE_ROTATIONS.coins),
   asphalt: loadSprite("assets/01tizeta_asphalts2.png", 0, "assets/01tizeta_asphalts2"),
+  fence: loadSprite("assets/fence_00.png", 0, "assets/fence_00"),
+  props: [
+    loadSprite("assets/tree.png", 0, "assets/tree"),
+    loadSprite("assets/tree2.png", 0, "assets/tree2"),
+    loadSprite("assets/tree3.png", 0, "assets/tree3"),
+    loadSprite("assets/Another standard tree.png", 0, "assets/Another standard tree"),
+    loadSprite("assets/bush2.png", 0, "assets/bush2"),
+    loadSprite("assets/bush or tree.png", 0, "assets/bush or tree"),
+    loadSprite("assets/bush or tree(1).png", 0, "assets/bush or tree(1)"),
+  ],
 };
 const enemySprites = [sprites.sportsCar, sprites.trashmaster];
 
@@ -89,7 +99,96 @@ function drawSpriteFitted(img, x, y, boxW, boxH, fallbackColor, alignY = "center
   ctx.restore();
 }
 
-function drawRoad(roadLeft, roadW, laneW, dashOffset) {
+const lanes = 3;
+let lane, currentX, speed, score, nitro, nitroActive, gameOver, obstacles, coins, propsList, spawnTimer, coinTimer, propTimer, dashOffset, lastTime, sentResult;
+
+function laneX(l) {
+  const roadW = canvas.width * 0.78;
+  const roadLeft = (canvas.width - roadW) / 2;
+  return roadLeft + (roadW / lanes) * (l + 0.5);
+}
+
+function getReadyProps() {
+  return sprites.props.filter((p) => p.ready && p.naturalWidth > 0);
+}
+
+function spawnPropRow(roadLeft, roadW) {
+  const ready = getReadyProps();
+  if (ready.length === 0) return;
+
+  const leftMargin = roadLeft;
+  const rightMargin = canvas.width - (roadLeft + roadW);
+  const sides = [];
+  if (leftMargin > 28) sides.push("left");
+  if (rightMargin > 28) sides.push("right");
+  if (sides.length === 0) return;
+
+  for (const side of sides) {
+    if (Math.random() < 0.25) continue;
+    const sprite = ready[Math.floor(Math.random() * ready.length)];
+    const marginW = side === "left" ? leftMargin : rightMargin;
+    const size = Math.max(24, Math.min(marginW * 0.65, 56));
+    const fenceOffset = Math.max(12, Math.min(24, marginW * 0.28));
+    const x = side === "left"
+      ? Math.max(2, leftMargin - fenceOffset - size - 4)
+      : Math.min(canvas.width - size - 2, roadLeft + roadW + fenceOffset + 4);
+
+    propsList.push({
+      side,
+      x,
+      y: -size - 20,
+      size,
+      sprite,
+    });
+  }
+}
+
+function drawFenceColumn(edgeX, segH, segW, dashOffset, mirrorX = false) {
+  const fence = sprites.fence;
+  const hasAtlas = fence?.ready && fence.naturalWidth > 16 && fence.naturalHeight > 16;
+
+  // Правый вертикальный сегмент из атласа fence_00.png
+  const sx = hasAtlas ? Math.floor(fence.naturalWidth * 0.72) : 0;
+  const sy = 0;
+  const sw = hasAtlas ? Math.max(8, Math.floor(fence.naturalWidth * 0.28)) : 0;
+  const sh = hasAtlas ? fence.naturalHeight : 0;
+
+  const offset = dashOffset % segH;
+  for (let y = -segH + offset; y < canvas.height + segH; y += segH) {
+    ctx.save();
+    if (mirrorX) {
+      ctx.translate(edgeX + segW / 2, y + segH / 2);
+      ctx.scale(-1, 1);
+      if (hasAtlas) {
+        ctx.drawImage(fence, sx, sy, sw, sh, -segW / 2, -segH / 2, segW, segH);
+      } else {
+        ctx.fillStyle = "#6b442a";
+        ctx.fillRect(-segW / 2, -segH / 2, segW, segH);
+      }
+    } else if (hasAtlas) {
+      ctx.drawImage(fence, sx, sy, sw, sh, edgeX, y, segW, segH);
+    } else {
+      ctx.fillStyle = "#6b442a";
+      ctx.fillRect(edgeX, y, segW, segH);
+    }
+    ctx.restore();
+  }
+}
+
+function drawEnvironment(roadLeft, roadW, laneW, dashOffset) {
+  // Базовый фон обочин
+  ctx.fillStyle = "#263b26";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Деревья и кусты на обочинах
+  for (let i = propsList.length - 1; i >= 0; i--) {
+    const p = propsList[i];
+    if (!gameOver) p.y += speed * dtRef;
+    drawSpriteFitted(p.sprite, p.x, p.y, p.size, p.size, "#386641", "bottom");
+    if (p.y > canvas.height + 90) propsList.splice(i, 1);
+  }
+
+  // Полотно дороги
   ctx.save();
   ctx.beginPath();
   ctx.rect(roadLeft, 0, roadW, canvas.height);
@@ -113,13 +212,7 @@ function drawRoad(roadLeft, roadW, laneW, dashOffset) {
     ctx.fillRect(roadLeft, 0, roadW, canvas.height);
   }
 
-  // Обочины с лёгким затемнением для читаемости машин
-  const edgeW = Math.max(4, roadW * 0.025);
-  ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
-  ctx.fillRect(roadLeft, 0, edgeW, canvas.height);
-  ctx.fillRect(roadLeft + roadW - edgeW, 0, edgeW, canvas.height);
-
-  // Прерывистая разметка полос поверх текстуры асфальта
+  // Разметка полос
   ctx.strokeStyle = "rgba(255, 255, 255, 0.55)";
   ctx.lineWidth = 3;
   ctx.setLineDash([28, 28]);
@@ -133,6 +226,14 @@ function drawRoad(roadLeft, roadW, laneW, dashOffset) {
   }
   ctx.setLineDash([]);
   ctx.restore();
+
+  // Заборы по обоим краям дороги
+  const fenceW = Math.max(14, Math.min(26, roadLeft * 0.45));
+  const fenceH = Math.max(36, fenceW * 2.1);
+  if (roadLeft >= 8) {
+    drawFenceColumn(roadLeft - fenceW * 0.65, fenceH, fenceW, dashOffset, false);
+    drawFenceColumn(roadLeft + roadW - fenceW * 0.35, fenceH, fenceW, dashOffset, true);
+  }
 }
 
 function resize() {
@@ -142,14 +243,7 @@ function resize() {
 resize();
 window.addEventListener("resize", resize);
 
-const lanes = 3;
-let lane, currentX, speed, score, nitro, nitroActive, gameOver, obstacles, coins, spawnTimer, coinTimer, dashOffset, lastTime, sentResult;
-
-function laneX(l) {
-  const roadW = canvas.width * 0.84;
-  const roadLeft = (canvas.width - roadW) / 2;
-  return roadLeft + (roadW / lanes) * (l + 0.5);
-}
+let lane, currentX, speed, score, nitro, nitroActive, gameOver, obstacles, coins, spawnTimer, coinTimer, propTimer, dashOffset, lastTime, sentResult, dtRef;
 
 function resetGame() {
   lane = 1;
@@ -162,9 +256,12 @@ function resetGame() {
   sentResult = false;
   obstacles = [];
   coins = [];
+  propsList = [];
   spawnTimer = 0;
   coinTimer = 0;
+  propTimer = 0.4;
   dashOffset = 0;
+  dtRef = 0;
   lastTime = performance.now();
   restartBtn.style.display = "none";
   scoreEl.textContent = "0";
@@ -204,9 +301,10 @@ restartBtn.addEventListener("click", resetGame);
 
 function loop(now) {
   const dt = Math.min(0.05, (now - lastTime) / 1000);
+  dtRef = dt;
   lastTime = now;
 
-  const roadW = canvas.width * 0.84;
+  const roadW = canvas.width * 0.78;
   const roadLeft = (canvas.width - roadW) / 2;
   const laneW = roadW / lanes;
   const carW = laneW * 0.56;
@@ -222,13 +320,18 @@ function loop(now) {
       nitro = Math.min(100, nitro + 15 * dt);
     }
 
-    // Более плавный набор скорости без резкого «улёта»
     const baseSpeed = Math.min(540, 230 + score * 0.35);
     speed = nitroActive ? baseSpeed * 1.38 : baseSpeed;
     dashOffset = (dashOffset + speed * dt) % 100000;
 
     score += (speed * 0.035) * dt;
     scoreEl.textContent = Math.floor(score);
+
+    propTimer += dt;
+    if (propTimer >= 0.65) {
+      propTimer = 0;
+      spawnPropRow(roadLeft, roadW);
+    }
 
     spawnTimer += dt;
     const spawnInterval = Math.max(0.58, 1.25 - score * 0.0012);
@@ -275,11 +378,10 @@ function loop(now) {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.imageSmoothingEnabled = false;
 
-  drawRoad(roadLeft, roadW, laneW, dashOffset);
+  drawEnvironment(roadLeft, roadW, laneW, dashOffset);
 
   const playerX = currentX - carW / 2;
 
-  // Хитбокс машины игрока (с отступами под прозрачные края спрайта)
   const hitPadX = carW * 0.18;
   const hitPadY = carH * 0.14;
   const pLeft = playerX + hitPadX;
@@ -292,7 +394,6 @@ function loop(now) {
     if (!gameOver) c.y += speed * dt;
     const cx = laneX(c.lane);
 
-    // Если машина наехала на монету сверху — убираем, чтобы не торчала из капота
     const coveredByObstacle = obstacles.some((ob) => {
       if (ob.lane !== c.lane) return false;
       const ox = laneX(ob.lane) - carW / 2;
