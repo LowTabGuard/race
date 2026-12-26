@@ -188,7 +188,6 @@ function drawFenceColumn(edgeX, segH, segW, offsetDash, mirrorX = false) {
 }
 
 function drawEnvironment(roadLeft, roadW, laneW, offsetDash) {
-  // Текстура травы на обочинах
   if (sprites.grass.ready && sprites.grass.naturalWidth > 0) {
     if (!grassPattern) {
       grassPattern = ctx.createPattern(sprites.grass, "repeat");
@@ -210,7 +209,6 @@ function drawEnvironment(roadLeft, roadW, laneW, offsetDash) {
     ctx.fillRect(0, 0, canvas.width, canvas.height);
   }
 
-  // Деревья и кусты
   for (let i = propsList.length - 1; i >= 0; i--) {
     const p = propsList[i];
     if (!gameOver) p.y += speed * dtRef;
@@ -218,7 +216,6 @@ function drawEnvironment(roadLeft, roadW, laneW, offsetDash) {
     if (p.y > canvas.height + 120) propsList.splice(i, 1);
   }
 
-  // Полотно дороги
   ctx.save();
   ctx.beginPath();
   ctx.rect(roadLeft, 0, roadW, canvas.height);
@@ -242,7 +239,6 @@ function drawEnvironment(roadLeft, roadW, laneW, offsetDash) {
     ctx.fillRect(roadLeft, 0, roadW, canvas.height);
   }
 
-  // Разметка полос
   ctx.strokeStyle = "rgba(255, 255, 255, 0.55)";
   ctx.lineWidth = 3;
   ctx.setLineDash([28, 28]);
@@ -257,7 +253,6 @@ function drawEnvironment(roadLeft, roadW, laneW, offsetDash) {
   ctx.setLineDash([]);
   ctx.restore();
 
-  // Заборы по краям дороги
   const fenceW = Math.max(14, Math.min(22, roadLeft * 0.36));
   const fenceH = Math.max(36, fenceW * 2.1);
   if (roadLeft >= 8) {
@@ -322,9 +317,9 @@ canvas.addEventListener("pointerup", (e) => {
 
 restartBtn.addEventListener("click", resetGame);
 
-function getObstacleCenterX(ob, laneW, carW) {
+function getObstacleCenterX(ob, laneW) {
   const base = laneX(ob.lane);
-  const maxSway = laneW * 0.11;
+  const maxSway = laneW * 0.035;
   const sway = Math.sin(elapsedTime * ob.swayFreq + ob.phase) * maxSway;
   return base + sway;
 }
@@ -382,10 +377,10 @@ function loop(now) {
           lane: candidateLane,
           y: -carH - 24,
           sprite,
-          // Разница скоростей: спорткар едет быстрее встречного потока, мусоровоз — медленнее
-          relSpeedFactor: isSports ? 1.22 : 0.82,
+          // Держим скорость близко к потоку, чтобы никто не «ехал назад»
+          relSpeedFactor: isSports ? 1.06 : 1.0,
           phase: Math.random() * Math.PI * 2,
-          swayFreq: 1.4 + Math.random() * 1.1,
+          swayFreq: 0.9 + Math.random() * 0.5,
         });
       }
     }
@@ -420,8 +415,8 @@ function loop(now) {
   drawEnvironment(roadLeft, roadW, laneW, dashOffset);
 
   const steerVel = (currentX - prevX) / Math.max(dt, 0.001);
-  const playerTiltDeg = Math.max(-7, Math.min(7, steerVel * 0.015));
-  const playerJitterY = gameOver ? 0 : Math.sin(elapsedTime * 38) * (nitroActive ? 1.6 : 0.7);
+  const playerTiltDeg = Math.max(-3.5, Math.min(3.5, steerVel * 0.008));
+  const playerJitterY = gameOver ? 0 : Math.sin(elapsedTime * 32) * (nitroActive ? 0.6 : 0.25);
   const playerX = currentX - carW / 2;
 
   const hitPadX = carW * 0.18;
@@ -438,7 +433,7 @@ function loop(now) {
 
     const coveredByObstacle = obstacles.some((ob) => {
       if (ob.lane !== c.lane) return false;
-      const obCenterX = getObstacleCenterX(ob, laneW, carW);
+      const obCenterX = getObstacleCenterX(ob, laneW);
       const ox = obCenterX - carW / 2;
       return (
         cx > ox + carW * 0.1 &&
@@ -452,7 +447,7 @@ function loop(now) {
       continue;
     }
 
-    const bobY = c.y + Math.sin(elapsedTime * 6 + i) * 3;
+    const bobY = c.y + Math.sin(elapsedTime * 5 + i) * 1.5;
     if (sprites.coins.ready && sprites.coins.naturalWidth > 0) {
       drawSpriteFitted(sprites.coins, cx - coinSize / 2, bobY - coinSize / 2, coinSize, coinSize, "#ffd166");
     } else {
@@ -481,11 +476,11 @@ function loop(now) {
     const ob = obstacles[i];
     if (!gameOver) ob.y += speed * ob.relSpeedFactor * dt;
 
-    const obCenterX = getObstacleCenterX(ob, laneW, carW);
+    const obCenterX = getObstacleCenterX(ob, laneW);
     const ox = obCenterX - carW / 2;
-    const swayDeriv = Math.cos(elapsedTime * ob.swayFreq + ob.phase) * ob.swayFreq * laneW * 0.11;
-    const obTiltDeg = Math.max(-4, Math.min(4, swayDeriv * 0.08));
-    const obJitterY = gameOver ? 0 : Math.sin(elapsedTime * 30 + ob.phase) * 0.6;
+    const swayDeriv = Math.cos(elapsedTime * ob.swayFreq + ob.phase) * ob.swayFreq * laneW * 0.035;
+    const obTiltDeg = Math.max(-1.8, Math.min(1.8, swayDeriv * 0.05));
+    const obJitterY = gameOver ? 0 : Math.sin(elapsedTime * 24 + ob.phase) * 0.2;
 
     drawSpriteFitted(ob.sprite, ox, ob.y + obJitterY, carW, carH, "#e63946", "bottom", obTiltDeg);
 
