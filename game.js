@@ -155,6 +155,7 @@ function loop(now) {
   const laneW = roadW / lanes;
   const carW = laneW * 0.56;
   const carH = carW * 1.6;
+  const coinSize = laneW * 0.42;
   const playerY = canvas.height - carH - 110;
 
   if (!gameOver) {
@@ -173,20 +174,39 @@ function loop(now) {
     scoreEl.textContent = Math.floor(score);
 
     spawnTimer += dt;
-    const spawnInterval = Math.max(0.42, 1.05 - score * 0.0025);
+    const spawnInterval = Math.max(0.48, 1.05 - score * 0.0022);
     if (spawnTimer >= spawnInterval) {
-      spawnTimer = 0;
-      obstacles.push({
-        lane: Math.floor(Math.random() * lanes),
-        y: -carH - 20,
-        sprite: enemySprites[Math.floor(Math.random() * enemySprites.length)],
-      });
+      const candidateLane = Math.floor(Math.random() * lanes);
+      const minGapY = carH * 1.45;
+      const laneBlocked = obstacles.some(
+        (ob) => ob.lane === candidateLane && ob.y < minGapY
+      );
+
+      if (!laneBlocked) {
+        spawnTimer = 0;
+        obstacles.push({
+          lane: candidateLane,
+          y: -carH - 24,
+          sprite: enemySprites[Math.floor(Math.random() * enemySprites.length)],
+        });
+      }
     }
 
     coinTimer += dt;
     if (coinTimer >= 1.35) {
-      coinTimer = 0;
-      coins.push({ lane: Math.floor(Math.random() * lanes), y: -40, taken: false });
+      const candidateLane = Math.floor(Math.random() * lanes);
+      const coinSpawnY = -40;
+      const overlapsObstacle = obstacles.some(
+        (ob) =>
+          ob.lane === candidateLane &&
+          coinSpawnY + coinSize > ob.y - 24 &&
+          coinSpawnY - coinSize < ob.y + carH + 24
+      );
+
+      if (!overlapsObstacle) {
+        coinTimer = 0;
+        coins.push({ lane: candidateLane, y: coinSpawnY, taken: false });
+      }
     }
 
     const targetX = laneX(lane);
@@ -215,11 +235,34 @@ function loop(now) {
 
   const playerX = currentX - carW / 2;
 
-  const coinSize = laneW * 0.42;
+  // Хитбокс машины игрока (с отступами под прозрачные края спрайта)
+  const hitPadX = carW * 0.18;
+  const hitPadY = carH * 0.14;
+  const pLeft = playerX + hitPadX;
+  const pRight = playerX + carW - hitPadX;
+  const pTop = playerY + hitPadY;
+  const pBottom = playerY + carH - hitPadY;
+
   for (let i = coins.length - 1; i >= 0; i--) {
     const c = coins[i];
     if (!gameOver) c.y += speed * dt;
     const cx = laneX(c.lane);
+
+    // Если машина наехала на монету сверху — убираем, чтобы не торчала из капота
+    const coveredByObstacle = obstacles.some((ob) => {
+      if (ob.lane !== c.lane) return false;
+      const ox = laneX(ob.lane) - carW / 2;
+      return (
+        cx > ox + carW * 0.1 &&
+        cx < ox + carW * 0.9 &&
+        c.y > ob.y - coinSize * 0.35 &&
+        c.y < ob.y + carH + coinSize * 0.35
+      );
+    });
+    if (coveredByObstacle) {
+      coins.splice(i, 1);
+      continue;
+    }
 
     if (sprites.coins.ready && sprites.coins.naturalWidth > 0) {
       drawSpriteFitted(sprites.coins, cx - coinSize / 2, c.y - coinSize / 2, coinSize, coinSize, "#ffd166");
@@ -232,8 +275,8 @@ function loop(now) {
 
     const hitCoin =
       !c.taken &&
-      Math.abs(cx - currentX) < carW * 0.55 &&
-      Math.abs(c.y - (playerY + carH / 2)) < carH * 0.55;
+      Math.abs(cx - currentX) < carW * 0.46 &&
+      Math.abs(c.y - (playerY + carH / 2)) < carH * 0.46;
 
     if (hitCoin) {
       c.taken = true;
@@ -252,11 +295,16 @@ function loop(now) {
 
     drawSpriteFitted(ob.sprite, ox, ob.y, carW, carH, "#e63946", "bottom");
 
+    const oLeft = ox + carW * 0.18;
+    const oRight = ox + carW - carW * 0.18;
+    const oTop = ob.y + carH * 0.14;
+    const oBottom = ob.y + carH - carH * 0.14;
+
     const hit =
-      playerX < ox + carW - 4 &&
-      playerX + carW - 4 > ox &&
-      playerY < ob.y + carH - 4 &&
-      playerY + carH - 4 > ob.y;
+      pLeft < oRight &&
+      pRight > oLeft &&
+      pTop < oBottom &&
+      pBottom > oTop;
 
     if (hit && !gameOver) {
       gameOver = true;
