@@ -27,12 +27,19 @@ const SPRITE_ROTATIONS = {
   coins: 0,
 };
 
-function loadSprite(src, angleDeg = 0) {
+function loadSprite(src, angleDeg = 0, fallbackSrc = null) {
   const img = new Image();
   img.ready = false;
   img.angleDeg = angleDeg;
   img.onload = () => { img.ready = true; };
-  img.onerror = () => { img.ready = false; };
+  img.onerror = () => {
+    if (fallbackSrc && img.dataset.fallbackTried !== "1") {
+      img.dataset.fallbackTried = "1";
+      img.src = fallbackSrc;
+      return;
+    }
+    img.ready = false;
+  };
   img.src = src;
   return img;
 }
@@ -42,8 +49,11 @@ const sprites = {
   sportsCar: loadSprite("assets/sports-car.png", SPRITE_ROTATIONS.sportsCar),
   trashmaster: loadSprite("assets/trashmaster.png", SPRITE_ROTATIONS.trashmaster),
   coins: loadSprite("assets/coins.png", SPRITE_ROTATIONS.coins),
+  asphalt: loadSprite("assets/01tizeta_asphalts2.png", 0, "assets/01tizeta_asphalts2"),
 };
 const enemySprites = [sprites.sportsCar, sprites.trashmaster];
+
+let asphaltPattern = null;
 
 function drawSpriteFitted(img, x, y, boxW, boxH, fallbackColor, alignY = "center") {
   if (!img?.ready || img.naturalWidth <= 0 || img.naturalHeight <= 0) {
@@ -79,6 +89,52 @@ function drawSpriteFitted(img, x, y, boxW, boxH, fallbackColor, alignY = "center
   ctx.restore();
 }
 
+function drawRoad(roadLeft, roadW, laneW, dashOffset) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(roadLeft, 0, roadW, canvas.height);
+  ctx.clip();
+
+  if (sprites.asphalt.ready && sprites.asphalt.naturalWidth > 0) {
+    if (!asphaltPattern) {
+      asphaltPattern = ctx.createPattern(sprites.asphalt, "repeat");
+    }
+    if (asphaltPattern) {
+      const tileH = sprites.asphalt.naturalHeight || 128;
+      const offsetY = dashOffset % tileH;
+      ctx.save();
+      ctx.translate(roadLeft, offsetY);
+      ctx.fillStyle = asphaltPattern;
+      ctx.fillRect(-roadLeft, -tileH, canvas.width + roadLeft, canvas.height + tileH * 2);
+      ctx.restore();
+    }
+  } else {
+    ctx.fillStyle = "#2b2f36";
+    ctx.fillRect(roadLeft, 0, roadW, canvas.height);
+  }
+
+  // Обочины с лёгким затемнением для читаемости машин
+  const edgeW = Math.max(4, roadW * 0.025);
+  ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
+  ctx.fillRect(roadLeft, 0, edgeW, canvas.height);
+  ctx.fillRect(roadLeft + roadW - edgeW, 0, edgeW, canvas.height);
+
+  // Прерывистая разметка полос поверх текстуры асфальта
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.55)";
+  ctx.lineWidth = 3;
+  ctx.setLineDash([28, 28]);
+  ctx.lineDashOffset = -dashOffset;
+  for (let i = 1; i < lanes; i++) {
+    const x = roadLeft + laneW * i;
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, canvas.height);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  ctx.restore();
+}
+
 function resize() {
   canvas.width = Math.min(window.innerWidth, 480);
   canvas.height = window.innerHeight;
@@ -98,7 +154,7 @@ function laneX(l) {
 function resetGame() {
   lane = 1;
   currentX = laneX(lane);
-  speed = 280;
+  speed = 230;
   score = 0;
   nitro = 100;
   nitroActive = false;
@@ -160,24 +216,25 @@ function loop(now) {
 
   if (!gameOver) {
     if (nitroActive && nitro > 2) {
-      nitro = Math.max(0, nitro - 38 * dt);
+      nitro = Math.max(0, nitro - 36 * dt);
     } else {
       nitroActive = false;
-      nitro = Math.min(100, nitro + 14 * dt);
+      nitro = Math.min(100, nitro + 15 * dt);
     }
 
-    const baseSpeed = Math.min(720, 280 + score * 1.2);
-    speed = nitroActive ? baseSpeed * 1.55 : baseSpeed;
-    dashOffset = (dashOffset + speed * dt) % 48;
+    // Более плавный набор скорости без резкого «улёта»
+    const baseSpeed = Math.min(540, 230 + score * 0.35);
+    speed = nitroActive ? baseSpeed * 1.38 : baseSpeed;
+    dashOffset = (dashOffset + speed * dt) % 100000;
 
-    score += (speed * 0.04) * dt;
+    score += (speed * 0.035) * dt;
     scoreEl.textContent = Math.floor(score);
 
     spawnTimer += dt;
-    const spawnInterval = Math.max(0.48, 1.05 - score * 0.0022);
+    const spawnInterval = Math.max(0.58, 1.25 - score * 0.0012);
     if (spawnTimer >= spawnInterval) {
       const candidateLane = Math.floor(Math.random() * lanes);
-      const minGapY = carH * 1.45;
+      const minGapY = carH * 1.55;
       const laneBlocked = obstacles.some(
         (ob) => ob.lane === candidateLane && ob.y < minGapY
       );
@@ -218,20 +275,7 @@ function loop(now) {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.imageSmoothingEnabled = false;
 
-  ctx.fillStyle = "#2b2f36";
-  ctx.fillRect(roadLeft, 0, roadW, canvas.height);
-
-  ctx.strokeStyle = "rgba(255,255,255,0.28)";
-  ctx.setLineDash([24, 24]);
-  ctx.lineDashOffset = -dashOffset;
-  for (let i = 1; i < lanes; i++) {
-    const x = roadLeft + laneW * i;
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, canvas.height);
-    ctx.stroke();
-  }
-  ctx.setLineDash([]);
+  drawRoad(roadLeft, roadW, laneW, dashOffset);
 
   const playerX = currentX - carW / 2;
 
