@@ -5,7 +5,11 @@ const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d", { alpha: false });
 const scoreEl = document.getElementById("score");
 const bestEl = document.getElementById("best");
+const heartsEl = document.getElementById("hearts");
+const ramBadgeEl = document.getElementById("ramBadge");
 const nitroBar = document.getElementById("nitroBar");
+const extraNitroBar = document.getElementById("extraNitroBar");
+const toastEl = document.getElementById("toast");
 const restartBtn = document.getElementById("restartBtn");
 
 const BEST_KEY = "tg_race_best_v1";
@@ -63,7 +67,6 @@ const sprites = {
 };
 const enemySprites = [sprites.sportsCar, sprites.trashmaster];
 
-// Кеш тайлов для снижения нагрузки на мобильный WebView
 const tileCache = {
   grass: null,
   asphalt: null,
@@ -93,7 +96,7 @@ function drawTiledVertical(cacheOrImg, x, y, w, h, offsetY, fallbackColor) {
   const src = cacheOrImg || null;
   if (!src || (src instanceof HTMLImageElement && (!src.ready || src.naturalWidth <= 0))) {
     ctx.fillStyle = fallbackColor;
-    ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+    ctx.fillRect(x, y, w, h);
     return;
   }
 
@@ -103,7 +106,7 @@ function drawTiledVertical(cacheOrImg, x, y, w, h, offsetY, fallbackColor) {
 
   ctx.save();
   ctx.beginPath();
-  ctx.rect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+  ctx.rect(x, y, w, h);
   ctx.clip();
 
   for (let ty = Math.floor(y + shift - tileH); ty < y + h + tileH; ty += tileH) {
@@ -115,14 +118,9 @@ function drawTiledVertical(cacheOrImg, x, y, w, h, offsetY, fallbackColor) {
 }
 
 function drawSpriteFitted(img, x, y, boxW, boxH, fallbackColor, alignY = "center", extraAngleDeg = 0) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  const rw = Math.round(boxW);
-  const rh = Math.round(boxH);
-
   if (!img?.ready || img.naturalWidth <= 0 || img.naturalHeight <= 0) {
     ctx.fillStyle = fallbackColor;
-    ctx.fillRect(rx, ry, rw, rh);
+    ctx.fillRect(Math.round(x), Math.round(y), Math.round(boxW), Math.round(boxH));
     return;
   }
 
@@ -160,31 +158,56 @@ function drawSpriteFitted(img, x, y, boxW, boxH, fallbackColor, alignY = "center
 }
 
 const ROAD_WIDTH_RATIO = 0.68;
+const MAX_HEARTS = 3;
 const lanes = 3;
-let lane, currentX, prevX, speed, score, nitro, nitroActive, gameOver, obstacles, coins, propsList, spawnTimer, coinTimer, propTimer, dashOffset, elapsedTime, lastTime, sentResult, dtRef;
+
+let viewW = 480;
+let viewH = 800;
+let dpr = 1;
+
+let lane, currentX, prevX, speed, score;
+let hearts, invulnTimer, ramCharges;
+let nitro, extraNitro, nitroActive;
+let gameOver, obstacles, coins, crates, propsList;
+let spawnTimer, coinTimer, crateTimer, propTimer;
+let dashOffset, elapsedTime, lastTime, sentResult, dtRef, toastTimeout;
+
+function showToast(text) {
+  toastEl.textContent = text;
+  toastEl.classList.add("show");
+  clearTimeout(toastTimeout);
+  toastTimeout = setTimeout(() => toastEl.classList.remove("show"), 1300);
+}
+
+function updateHud() {
+  const full = "♥".repeat(Math.max(0, hearts));
+  const empty = "♡".repeat(Math.max(0, MAX_HEARTS - hearts));
+  heartsEl.textContent = full + empty;
+
+  if (ramCharges > 0) {
+    ramBadgeEl.style.display = "inline-block";
+    ramBadgeEl.textContent = `ТАРАН: ${ramCharges}`;
+  } else {
+    ramBadgeEl.style.display = "none";
+  }
+}
 
 function resize() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-  const cssW = Math.min(window.innerWidth, 480);
-  const cssH = window.innerHeight;
-  canvas.style.width = `${cssW}px`;
-  canvas.style.height = `${cssH}px`;
-  canvas.width = Math.round(cssW * dpr);
-  canvas.height = Math.round(cssH * dpr);
+  dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+  viewW = Math.min(window.innerWidth, 480);
+  viewH = window.innerHeight;
+  canvas.style.width = `${viewW}px`;
+  canvas.style.height = `${viewH}px`;
+  canvas.width = Math.round(viewW * dpr);
+  canvas.height = Math.round(viewH * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 resize();
 window.addEventListener("resize", resize);
 
-function getViewSize() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-  return { w: canvas.width / dpr, h: canvas.height / dpr };
-}
-
 function laneX(l) {
-  const { w } = getViewSize();
-  const roadW = w * ROAD_WIDTH_RATIO;
-  const roadLeft = (w - roadW) / 2;
+  const roadW = viewW * ROAD_WIDTH_RATIO;
+  const roadLeft = (viewW - roadW) / 2;
   return roadLeft + (roadW / lanes) * (l + 0.5);
 }
 
@@ -192,7 +215,7 @@ function getReadyProps() {
   return sprites.props.filter((p) => p.ready && p.naturalWidth > 0);
 }
 
-function spawnPropRow(roadLeft, roadW, viewW) {
+function spawnPropRow(roadLeft, roadW) {
   const ready = getReadyProps();
   if (ready.length === 0) return;
 
@@ -218,7 +241,7 @@ function spawnPropRow(roadLeft, roadW, viewW) {
   }
 }
 
-function drawFenceColumn(edgeX, segH, segW, offsetDash, viewH, mirrorX = false) {
+function drawFenceColumn(edgeX, segH, segW, offsetDash, mirrorX = false) {
   const fence = sprites.fence;
   const hasAtlas = fence?.ready && fence.naturalWidth > 16 && fence.naturalHeight > 16;
 
@@ -246,7 +269,7 @@ function drawFenceColumn(edgeX, segH, segW, offsetDash, viewH, mirrorX = false) 
   }
 }
 
-function drawEnvironment(roadLeft, roadW, laneW, offsetDash, viewW, viewH) {
+function drawEnvironment(roadLeft, roadW, laneW, offsetDash) {
   if (!tileCache.grass && sprites.grass.ready) {
     tileCache.grass = buildTileCache(sprites.grass, 256, "#263b26");
   }
@@ -265,7 +288,6 @@ function drawEnvironment(roadLeft, roadW, laneW, offsetDash, viewW, viewH) {
 
   drawTiledVertical(tileCache.asphalt || sprites.asphalt, roadLeft, 0, roadW, viewH, offsetDash, "#2b2f36");
 
-  // Разметка полос без setLineDash на каждом кадре
   const dashH = 28;
   const gapH = 28;
   const period = dashH + gapH;
@@ -281,9 +303,28 @@ function drawEnvironment(roadLeft, roadW, laneW, offsetDash, viewW, viewH) {
   const fenceW = Math.max(14, Math.min(22, roadLeft * 0.36));
   const fenceH = Math.max(36, fenceW * 2.1);
   if (roadLeft >= 8) {
-    drawFenceColumn(roadLeft - fenceW * 0.65, fenceH, fenceW, offsetDash, viewH, false);
-    drawFenceColumn(roadLeft + roadW - fenceW * 0.35, fenceH, fenceW, offsetDash, viewH, true);
+    drawFenceColumn(roadLeft - fenceW * 0.65, fenceH, fenceW, offsetDash, false);
+    drawFenceColumn(roadLeft + roadW - fenceW * 0.35, fenceH, fenceW, offsetDash, true);
   }
+}
+
+function drawCrate(cx, cy, size) {
+  const x = Math.round(cx - size / 2);
+  const y = Math.round(cy - size / 2);
+  const s = Math.round(size);
+
+  ctx.fillStyle = "#8d5524";
+  ctx.fillRect(x, y, s, s);
+  ctx.strokeStyle = "#ffd166";
+  ctx.lineWidth = 2.5;
+  ctx.strokeRect(x + 1.5, y + 1.5, s - 3, s - 3);
+
+  ctx.fillStyle = "#fff";
+  ctx.font = `bold ${Math.round(s * 0.58)}px system-ui`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("?", cx, cy + 1);
+  ctx.textBaseline = "alphabetic";
 }
 
 function resetGame() {
@@ -292,15 +333,21 @@ function resetGame() {
   prevX = currentX;
   speed = 230;
   score = 0;
+  hearts = MAX_HEARTS;
+  invulnTimer = 0;
+  ramCharges = 0;
   nitro = 100;
+  extraNitro = 0;
   nitroActive = false;
   gameOver = false;
   sentResult = false;
   obstacles = [];
   coins = [];
+  crates = [];
   propsList = [];
   spawnTimer = 0;
   coinTimer = 0;
+  crateTimer = 3.5;
   propTimer = 0.4;
   dashOffset = 0;
   elapsedTime = 0;
@@ -308,6 +355,7 @@ function resetGame() {
   lastTime = performance.now();
   restartBtn.style.display = "none";
   scoreEl.textContent = "0";
+  updateHud();
 }
 
 function moveLeft() { if (!gameOver && lane > 0) lane--; }
@@ -342,11 +390,40 @@ canvas.addEventListener("pointerup", (e) => {
 
 restartBtn.addEventListener("click", resetGame);
 
-function getObstacleCenterX(ob, laneW) {
-  const base = laneX(ob.lane);
-  const maxSway = laneW * 0.035;
-  const sway = Math.sin(elapsedTime * ob.swayFreq + ob.phase) * maxSway;
-  return base + sway;
+function applyCrateReward() {
+  const roll = Math.random();
+  if (roll < 0.36) {
+    ramCharges += 1;
+    showToast("Коробка: ТАРАН (1 машина)");
+  } else if (roll < 0.68) {
+    if (hearts < MAX_HEARTS) {
+      hearts += 1;
+      showToast("Коробка: +1 СЕРДЦЕ");
+    } else {
+      extraNitro = Math.min(100, extraNitro + 55);
+      showToast("Полные жизни → Доп. НИТРО");
+    }
+  } else {
+    extraNitro = 100;
+    showToast("Коробка: Доп. НИТРО (x2 расход)");
+  }
+  updateHud();
+}
+
+function finishGame() {
+  gameOver = true;
+  nitroActive = false;
+  const finalScore = Math.floor(score);
+  if (finalScore > bestScore) {
+    bestScore = finalScore;
+    writeBest(bestScore);
+    bestEl.textContent = bestScore;
+  }
+  restartBtn.style.display = "block";
+  if (tg && !sentResult) {
+    sentResult = true;
+    tg.sendData(JSON.stringify({ score: finalScore, best: bestScore }));
+  }
 }
 
 function loop(now) {
@@ -355,20 +432,27 @@ function loop(now) {
   dtRef = dt;
   lastTime = now;
 
-  const { w: viewW, h: viewH } = getViewSize();
   const roadW = viewW * ROAD_WIDTH_RATIO;
   const roadLeft = (viewW - roadW) / 2;
   const laneW = roadW / lanes;
   const carW = laneW * 0.56;
   const carH = carW * 1.6;
   const coinSize = laneW * 0.42;
+  const crateSize = laneW * 0.48;
   const playerY = viewH - carH - 110;
 
   if (!gameOver) {
     elapsedTime += dt;
+    if (invulnTimer > 0) invulnTimer = Math.max(0, invulnTimer - dt);
 
-    if (nitroActive && nitro > 2) {
-      nitro = Math.max(0, nitro - 36 * dt);
+    const hasAnyNitro = nitro > 2 || extraNitro > 1;
+    if (nitroActive && hasAnyNitro) {
+      if (extraNitro > 0) {
+        // Доп. нитро тратится в 2 раза быстрее основного (72/с против 36/с)
+        extraNitro = Math.max(0, extraNitro - 72 * dt);
+      } else {
+        nitro = Math.max(0, nitro - 36 * dt);
+      }
     } else {
       nitroActive = false;
       nitro = Math.min(100, nitro + 15 * dt);
@@ -384,7 +468,7 @@ function loop(now) {
     propTimer += dt;
     if (propTimer >= 0.55) {
       propTimer = 0;
-      spawnPropRow(roadLeft, roadW, viewW);
+      spawnPropRow(roadLeft, roadW);
     }
 
     spawnTimer += dt;
@@ -405,8 +489,6 @@ function loop(now) {
           y: -carH - 24,
           sprite,
           relSpeedFactor: isSports ? 1.06 : 1.0,
-          phase: Math.random() * Math.PI * 2,
-          swayFreq: 0.9 + Math.random() * 0.5,
         });
       }
     }
@@ -421,10 +503,25 @@ function loop(now) {
           coinSpawnY + coinSize > ob.y - 24 &&
           coinSpawnY - coinSize < ob.y + carH + 24
       );
-
       if (!overlapsObstacle) {
         coinTimer = 0;
         coins.push({ lane: candidateLane, y: coinSpawnY, taken: false });
+      }
+    }
+
+    crateTimer += dt;
+    if (crateTimer >= 6.5) {
+      const candidateLane = Math.floor(Math.random() * lanes);
+      const crateSpawnY = -46;
+      const overlapsObstacle = obstacles.some(
+        (ob) =>
+          ob.lane === candidateLane &&
+          crateSpawnY + crateSize > ob.y - 32 &&
+          crateSpawnY - crateSize < ob.y + carH + 32
+      );
+      if (!overlapsObstacle) {
+        crateTimer = 0;
+        crates.push({ lane: candidateLane, y: crateSpawnY, taken: false });
       }
     }
 
@@ -434,13 +531,13 @@ function loop(now) {
   }
 
   nitroBar.style.width = `${nitro}%`;
+  extraNitroBar.style.width = `${extraNitro}%`;
 
   ctx.imageSmoothingEnabled = false;
-  drawEnvironment(roadLeft, roadW, laneW, dashOffset, viewW, viewH);
+  drawEnvironment(roadLeft, roadW, laneW, dashOffset);
 
   const steerVel = (currentX - prevX) / Math.max(dt, 0.001);
   const playerTiltDeg = Math.max(-3.5, Math.min(3.5, steerVel * 0.008));
-  const playerJitterY = gameOver ? 0 : Math.sin(elapsedTime * 32) * (nitroActive ? 0.6 : 0.25);
   const playerX = currentX - carW / 2;
 
   const hitPadX = carW * 0.18;
@@ -457,29 +554,15 @@ function loop(now) {
 
     const coveredByObstacle = obstacles.some((ob) => {
       if (ob.lane !== c.lane) return false;
-      const obCenterX = getObstacleCenterX(ob, laneW);
-      const ox = obCenterX - carW / 2;
-      return (
-        cx > ox + carW * 0.1 &&
-        cx < ox + carW * 0.9 &&
-        c.y > ob.y - coinSize * 0.35 &&
-        c.y < ob.y + carH + coinSize * 0.35
-      );
+      const ox = laneX(ob.lane) - carW / 2;
+      return cx > ox + carW * 0.1 && cx < ox + carW * 0.9 && c.y > ob.y && c.y < ob.y + carH;
     });
     if (coveredByObstacle) {
       coins.splice(i, 1);
       continue;
     }
 
-    const bobY = c.y + Math.sin(elapsedTime * 5 + i) * 1.5;
-    if (sprites.coins.ready && sprites.coins.naturalWidth > 0) {
-      drawSpriteFitted(sprites.coins, cx - coinSize / 2, bobY - coinSize / 2, coinSize, coinSize, "#ffd166");
-    } else {
-      ctx.fillStyle = "#ffd166";
-      ctx.beginPath();
-      ctx.arc(cx, bobY, coinSize * 0.45, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    drawSpriteFitted(sprites.coins, cx - coinSize / 2, c.y - coinSize / 2, coinSize, coinSize, "#ffd166");
 
     const hitCoin =
       !c.taken &&
@@ -496,17 +579,33 @@ function loop(now) {
     if (c.y > viewH + 60) coins.splice(i, 1);
   }
 
+  for (let i = crates.length - 1; i >= 0; i--) {
+    const cr = crates[i];
+    if (!gameOver) cr.y += speed * dt;
+    const cx = laneX(cr.lane);
+
+    drawCrate(cx, cr.y, crateSize);
+
+    const hitCrate =
+      !cr.taken &&
+      Math.abs(cx - currentX) < carW * 0.5 &&
+      Math.abs(cr.y - (playerY + carH / 2)) < carH * 0.5;
+
+    if (hitCrate) {
+      cr.taken = true;
+      applyCrateReward();
+      crates.splice(i, 1);
+      continue;
+    }
+    if (cr.y > viewH + 70) crates.splice(i, 1);
+  }
+
   for (let i = obstacles.length - 1; i >= 0; i--) {
     const ob = obstacles[i];
     if (!gameOver) ob.y += speed * ob.relSpeedFactor * dt;
 
-    const obCenterX = getObstacleCenterX(ob, laneW);
-    const ox = obCenterX - carW / 2;
-    const swayDeriv = Math.cos(elapsedTime * ob.swayFreq + ob.phase) * ob.swayFreq * laneW * 0.035;
-    const obTiltDeg = Math.max(-1.8, Math.min(1.8, swayDeriv * 0.05));
-    const obJitterY = gameOver ? 0 : Math.sin(elapsedTime * 24 + ob.phase) * 0.2;
-
-    drawSpriteFitted(ob.sprite, ox, ob.y + obJitterY, carW, carH, "#e63946", "bottom", obTiltDeg);
+    const ox = laneX(ob.lane) - carW / 2;
+    drawSpriteFitted(ob.sprite, ox, ob.y, carW, carH, "#e63946", "bottom");
 
     const oLeft = ox + carW * 0.18;
     const oRight = ox + carW - carW * 0.18;
@@ -520,32 +619,52 @@ function loop(now) {
       pBottom > oTop;
 
     if (hit && !gameOver) {
-      gameOver = true;
-      const finalScore = Math.floor(score);
-      if (finalScore > bestScore) {
-        bestScore = finalScore;
-        writeBest(bestScore);
-        bestEl.textContent = bestScore;
+      if (ramCharges > 0) {
+        ramCharges -= 1;
+        score += 30;
+        obstacles.splice(i, 1);
+        showToast("Машина уничтожена тараном!");
+        updateHud();
+        continue;
       }
-      restartBtn.style.display = "block";
-      if (tg && !sentResult) {
-        sentResult = true;
-        tg.sendData(JSON.stringify({ score: finalScore, best: bestScore }));
+
+      if (invulnTimer <= 0) {
+        hearts -= 1;
+        invulnTimer = 1.2;
+        obstacles.splice(i, 1);
+        updateHud();
+
+        if (hearts <= 0) {
+          finishGame();
+          break;
+        }
+        showToast(`-1 сердце (осталось: ${hearts})`);
+        continue;
       }
     }
+
     if (ob.y > viewH + 120) obstacles.splice(i, 1);
   }
 
-  drawSpriteFitted(
-    sprites.player,
-    playerX,
-    playerY + playerJitterY,
-    carW,
-    carH,
-    nitroActive ? "#00f5d4" : "#38b000",
-    "bottom",
-    playerTiltDeg
-  );
+  const blinkSkip = invulnTimer > 0 && Math.floor(invulnTimer * 12) % 2 === 0;
+  if (!blinkSkip) {
+    drawSpriteFitted(
+      sprites.player,
+      playerX,
+      playerY,
+      carW,
+      carH,
+      nitroActive ? "#00f5d4" : "#38b000",
+      "bottom",
+      playerTiltDeg
+    );
+  }
+
+  if (ramCharges > 0) {
+    ctx.strokeStyle = "#ffb703";
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(Math.round(playerX + 4), Math.round(playerY + 4), Math.round(carW - 8), Math.round(carH - 8));
+  }
 
   if (gameOver) {
     ctx.fillStyle = "rgba(0,0,0,0.68)";

@@ -5,14 +5,24 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
   <title>TG Racing</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <link rel="stylesheet" href="style.css?v=4" />
+  <link rel="stylesheet" href="style.css?v=6" />
 </head>
 <body>
   <div class="hud">
-    <div>Счёт: <span id="score">0</span></div>
+    <div class="hud-left">
+      <div>Счёт: <span id="score">0</span></div>
+      <div class="hearts" id="hearts">♥♥♥</div>
+      <div class="ram-badge" id="ramBadge" style="display:none;">ТАРАН: 0</div>
+    </div>
     <div>Рекорд: <span id="best">0</span></div>
   </div>
-  <div class="nitro-wrap"><div class="nitro-bar" id="nitroBar"></div></div>
+
+  <div class="nitro-stack">
+    <div class="nitro-wrap"><div class="nitro-bar" id="nitroBar"></div></div>
+    <div class="nitro-wrap nitro-wrap-extra"><div class="nitro-bar nitro-bar-extra" id="extraNitroBar"></div></div>
+  </div>
+
+  <div class="toast" id="toast"></div>
   <canvas id="game"></canvas>
 
   <div class="controls">
@@ -22,6 +32,6 @@
   </div>
   <button class="restart-btn" id="restartBtn">Играть снова</button>
 
-  <script src="game.js?v=4"></script>
+  <script src="game.js?v=6"></script>
 </body>
 </html>
