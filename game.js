@@ -99,6 +99,7 @@ function drawSpriteFitted(img, x, y, boxW, boxH, fallbackColor, alignY = "center
   ctx.restore();
 }
 
+const ROAD_WIDTH_RATIO = 0.68;
 const lanes = 3;
 let lane, currentX, speed, score, nitro, nitroActive, gameOver, obstacles, coins, propsList, spawnTimer, coinTimer, propTimer, dashOffset, lastTime, sentResult, dtRef;
 
@@ -110,7 +111,7 @@ resize();
 window.addEventListener("resize", resize);
 
 function laneX(l) {
-  const roadW = canvas.width * 0.78;
+  const roadW = canvas.width * ROAD_WIDTH_RATIO;
   const roadLeft = (canvas.width - roadW) / 2;
   return roadLeft + (roadW / lanes) * (l + 0.5);
 }
@@ -126,24 +127,28 @@ function spawnPropRow(roadLeft, roadW) {
   const leftMargin = roadLeft;
   const rightMargin = canvas.width - (roadLeft + roadW);
   const sides = [];
-  if (leftMargin > 28) sides.push("left");
-  if (rightMargin > 28) sides.push("right");
+  if (leftMargin > 24) sides.push("left");
+  if (rightMargin > 24) sides.push("right");
   if (sides.length === 0) return;
 
   for (const side of sides) {
-    if (Math.random() < 0.25) continue;
+    if (Math.random() < 0.22) continue;
     const sprite = ready[Math.floor(Math.random() * ready.length)];
     const marginW = side === "left" ? leftMargin : rightMargin;
-    const size = Math.max(24, Math.min(marginW * 0.65, 56));
-    const fenceOffset = Math.max(12, Math.min(24, marginW * 0.28));
+
+    // Крупный масштаб деревьев/кустов под размер машин
+    const size = Math.max(58, Math.min(marginW * 1.15, 96));
+    const fenceGap = 10;
+
+    // Прижимаем к забору, позволяя кроне слегка выходить за край экрана
     const x = side === "left"
-      ? Math.max(2, leftMargin - fenceOffset - size - 4)
-      : Math.min(canvas.width - size - 2, roadLeft + roadW + fenceOffset + 4);
+      ? leftMargin - fenceGap - size
+      : roadLeft + roadW + fenceGap;
 
     propsList.push({
       side,
       x,
-      y: -size - 20,
+      y: -size - 24,
       size,
       sprite,
     });
@@ -189,7 +194,7 @@ function drawEnvironment(roadLeft, roadW, laneW, offsetDash) {
     const p = propsList[i];
     if (!gameOver) p.y += speed * dtRef;
     drawSpriteFitted(p.sprite, p.x, p.y, p.size, p.size, "#386641", "bottom");
-    if (p.y > canvas.height + 90) propsList.splice(i, 1);
+    if (p.y > canvas.height + 120) propsList.splice(i, 1);
   }
 
   ctx.save();
@@ -229,7 +234,7 @@ function drawEnvironment(roadLeft, roadW, laneW, offsetDash) {
   ctx.setLineDash([]);
   ctx.restore();
 
-  const fenceW = Math.max(14, Math.min(26, roadLeft * 0.45));
+  const fenceW = Math.max(14, Math.min(22, roadLeft * 0.36));
   const fenceH = Math.max(36, fenceW * 2.1);
   if (roadLeft >= 8) {
     drawFenceColumn(roadLeft - fenceW * 0.65, fenceH, fenceW, offsetDash, false);
@@ -296,7 +301,7 @@ function loop(now) {
   dtRef = dt;
   lastTime = now;
 
-  const roadW = canvas.width * 0.78;
+  const roadW = canvas.width * ROAD_WIDTH_RATIO;
   const roadLeft = (canvas.width - roadW) / 2;
   const laneW = roadW / lanes;
   const carW = laneW * 0.56;
@@ -320,7 +325,7 @@ function loop(now) {
     scoreEl.textContent = Math.floor(score);
 
     propTimer += dt;
-    if (propTimer >= 0.65) {
+    if (propTimer >= 0.55) {
       propTimer = 0;
       spawnPropRow(roadLeft, roadW);
     }
